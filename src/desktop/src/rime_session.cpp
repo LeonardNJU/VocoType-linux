@@ -255,9 +255,10 @@ bool deploy_rime_workspace(const std::filesystem::path &user_data_dir,
     std::filesystem::create_directories(logs_string);
     const std::string prebuilt_string = (shared / "build").string();
     const std::string staging_string = (user_data_dir / "build").string();
-    // Keep in sync with Runtime::initialize(): "plugins" loads optional
-    // librime plugins (lua, octagram, ...) when present.
-    const char *modules[] = {"default", "plugins", nullptr};
+    // Explicit traits.modules overrides librime's deployer module defaults.
+    // Load levers for installation_update and other deployment tasks; retain
+    // the normal runtime modules and optional plugin scanner.
+    const char *modules[] = {"default", "levers", "plugins", nullptr};
     RIME_STRUCT(RimeTraits, traits);
     traits.shared_data_dir = shared_string.c_str();
     traits.user_data_dir = user_string.c_str();
