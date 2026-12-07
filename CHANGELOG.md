@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.10-beta.1] - 2026-12-07
+
+### Fixed
+
+- Correct Rime deployer module loading, Debian multiarch payload lookup and GTK suggested-action contrast.
+- Accept Fcitx comment-form defaults and persist settings even with older running modules.
+- Serialize Core configuration application and AI tests; avoid redundant restarts, retry failed applies and include cached normalization.
+- Normalize OpenAI-compatible endpoint paths.
+
+### Added
+
+- Verified AUR binary packaging and opt-in version synchronization.
+- Experimental Flatpak Fcitx5 integration (host bridge; desktop validation pending).
+
 ### Added
 
 - “数字与格式（ITN）”新增“中文与英文/数字间空格”开关。开启后在相邻中文与 ASCII 英文或数字之间添加空格，默认关闭。
