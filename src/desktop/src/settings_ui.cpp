@@ -80,6 +80,21 @@ headerbar {
   border-radius: 8px;
   padding: 8px 15px;
 }
+/* Some GTK themes render suggested-action with mismatched foreground and
+   background colors. Keep the label and fill from the same theme color pair. */
+button.suggested-action:not(:disabled) {
+  background-image: none;
+  background-color: @theme_selected_bg_color;
+  color: @theme_selected_fg_color;
+  text-shadow: none;
+}
+button.suggested-action:not(:disabled) label {
+  color: @theme_selected_fg_color;
+  text-shadow: none;
+}
+button.suggested-action:hover:not(:disabled) {
+  background-color: shade(@theme_selected_bg_color, 1.08);
+}
 stacksidebar row { min-height: 36px; }
 textview { padding: 8px; }
 )CSS";

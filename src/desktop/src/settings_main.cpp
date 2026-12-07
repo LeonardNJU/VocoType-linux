@@ -2051,7 +2051,20 @@ std::filesystem::path native_payload_directory() {
       vocotype::desktop::home_path() / ".local/lib/vocotype-streaming",
       "/usr/lib/vocotype", "/usr/lib64/vocotype"};
   for (const auto &candidate : candidates) {
-    if (std::filesystem::is_regular_file(candidate / ".native-payload.sha256"))
+    std::error_code error;
+    if (std::filesystem::is_regular_file(candidate / ".native-payload.sha256", error))
+      return candidate;
+  }
+  // Debian and Ubuntu install private libraries under /usr/lib/<multiarch>.
+  std::error_code error;
+  for (std::filesystem::directory_iterator it(
+           "/usr/lib", std::filesystem::directory_options::skip_permission_denied, error),
+       end;
+       !error && it != end; it.increment(error)) {
+    const auto candidate = it->path() / "vocotype";
+    std::error_code candidate_error;
+    if (std::filesystem::is_regular_file(candidate / ".native-payload.sha256",
+                                         candidate_error))
       return candidate;
   }
   return {};
@@ -2061,10 +2074,11 @@ Json verify_native_payload() {
   const auto directory = native_payload_directory();
   if (directory.empty())
     return {{"success", false},
-            {"error", "未找到 native payload checksum 清单；请重新安装对应版本的原生软件包，若使用手动安装则检查 /usr/lib/vocotype 或 /usr/lib64/vocotype 下的 .native-payload.sha256"}};
+            {"error", "未找到 native payload checksum 清单；请重新安装对应版本的原生软件包，若使用手动安装则检查 /usr/lib/vocotype、/usr/lib64/vocotype 或 /usr/lib/<multiarch>/vocotype 下的 .native-payload.sha256"}};
   return run_command(
       {"sh", "-c",
-       "cd " + directory.string() + " && sha256sum -c .native-payload.sha256"});
+       "cd \"$1\" && sha256sum -c .native-payload.sha256",
+       "vocotype-doctor", directory.string()});
 }
 
 std::string native_model_manager() {
