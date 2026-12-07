@@ -201,6 +201,8 @@ struct SettingsWindow {
   std::vector<std::pair<double, double>> waveform;
   std::filesystem::path last_recording;
   Json config = Json::object();
+  std::optional<Json> applied_core_config;
+  bool core_apply_busy = false;
 };
 
 std::filesystem::path fcitx_config_path();
@@ -991,7 +993,10 @@ void save_config(SettingsWindow &window) {
 
   auto &slm = window.config["slm"];
   slm["enabled"] = gtk_switch_get_active(window.slm_enabled);
-  slm["endpoint"] = gtk_entry_get_text(window.slm_endpoint);
+  slm["endpoint"] = vocotype::desktop::normalize_slm_endpoint(
+      gtk_entry_get_text(window.slm_endpoint));
+  gtk_entry_set_text(window.slm_endpoint,
+                     slm["endpoint"].get<std::string>().c_str());
   slm["model"] = gtk_entry_get_text(window.slm_model);
   slm["api_key_env"] = gtk_entry_get_text(window.slm_api_key_env);
   const std::string api_key = gtk_entry_get_text(window.slm_api_key);
@@ -1164,6 +1169,46 @@ bool restart_core_for_settings() {
   std::this_thread::sleep_for(std::chrono::milliseconds(250));
   return vocotype::desktop::ensure_native_core(
       socket, vocotype::desktop::runtime_config_path(), 45000);
+}
+
+// Serialize Save, AI Test and manual restart. The direct-spawn fallback must
+// fork from the long-lived GTK thread (Linux PDEATHSIG follows that thread).
+// Only the service-managed restart can safely run on a short-lived worker.
+void apply_saved_core(SettingsWindow &window, bool force,
+                      std::function<void(bool)> done) {
+  const Json requested = window.config;
+  if (!force && window.applied_core_config &&
+      !vocotype::desktop::core_restart_required(*window.applied_core_config,
+                                               requested) &&
+      vocotype::desktop::native_core_ready()) {
+    done(true);
+    return;
+  }
+  auto finish = [&window, requested, done = std::move(done)](bool ready) {
+    if (ready)
+      window.applied_core_config = requested;
+    else
+      window.applied_core_config.reset();
+    done(ready);
+  };
+  if (!vocotype::desktop::native_core_service_available()) {
+    finish(restart_core_for_settings());
+    return;
+  }
+  const auto socket = vocotype::desktop::backend_socket_path();
+  run_async(
+      [socket] {
+        return Json{{"success", vocotype::desktop::start_native_core_service(
+                                    true, socket, 45000)}};
+      },
+      [finish = std::move(finish)](Json result) {
+        finish(result.value("success", false));
+      });
+}
+
+void set_core_apply_busy(SettingsWindow &window, bool busy) {
+  window.core_apply_busy = busy;
+  gtk_widget_set_sensitive(window.window, !busy);
 }
 
 bool fcitx_module_installed() {
@@ -1908,10 +1953,14 @@ Json reconcile_live_fcitx_config(
 
   const auto supported = filter_supported_fcitx_values(live, values);
   bool changed = false;
-  for (const auto &[key, expected] : supported) {
-    changed = changed || live["values"].value(key, "") != expected ||
-              vocotype::desktop::fcitx_conf_value(fcitx_config_path(), key)
-                  .value_or("") != expected;
+  for (const auto &[key, expected] : values) {
+    // Persist unsupported keys too, so upgrading the running module activates
+    // the settings the user actually chose.
+    const auto persisted =
+        vocotype::desktop::fcitx_conf_value(fcitx_config_path(), key);
+    changed = changed || !persisted || *persisted != expected ||
+              (live["values"].contains(key) &&
+               live["values"].value(key, "") != expected);
   }
   if (changed)
     set_live_fcitx_config(values);
@@ -2867,20 +2916,18 @@ GtkWidget *build_overview(SettingsWindow &window) {
         &window);
     g_signal_connect_swapped(
         restart_core, "clicked", G_CALLBACK(+[](SettingsWindow *self) {
+          if (self->core_apply_busy)
+            return;
           set_label(self->overview_status, "正在重启原生 Core…");
-          run_async(
-              [] {
-                const bool ready = restart_core_for_settings();
-                return Json{{"success", ready},
-                            {"error", ready ? "" : "用户服务启动失败"}};
-              },
-              [self](Json result) {
-                refresh_overview(*self);
-                if (!result.value("success", false))
-                  set_label(self->overview_status,
-                            "Core 重启失败：" +
-                                result.value("error", "unknown"));
-              });
+          set_core_apply_busy(*self, true);
+          // Manual restart does not save the UI; do not record unsaved values.
+          apply_saved_core(*self, true, [self](bool ready) {
+            self->applied_core_config.reset();
+            set_core_apply_busy(*self, false);
+            refresh_overview(*self);
+            if (!ready)
+              set_label(self->overview_status, "Core 重启失败");
+          });
         }),
         &window);
     g_signal_connect(
@@ -3553,6 +3600,8 @@ GtkWidget *build_slm(SettingsWindow &window) {
 
   g_signal_connect_swapped(
       test, "clicked", G_CALLBACK(+[](SettingsWindow *self) {
+        if (self->core_apply_busy)
+          return;
         if (!gtk_switch_get_active(self->slm_enabled)) {
           set_label(self->slm_status,
                     "请先打开‘启用 AI 功能’并填写端点与模型，再执行可选连接测试。");
@@ -3568,29 +3617,35 @@ GtkWidget *build_slm(SettingsWindow &window) {
                     std::string("保存配置失败：") + error.what());
           return;
         }
-        run_async(
-            [] {
-              if (!restart_core_for_settings())
-                return Json{{"success", false},
-                            {"error", "Core 用户服务未能启动"}};
-              return vocotype::desktop::unix_json_request(
-                  vocotype::desktop::backend_socket_path(),
-                  {{"type", "polish_text"},
-                   {"text", "这是一次 VoCoType AI 润色连接测试。"}},
-                  120000);
-            },
-            [self](Json result) {
-              if (result.value("success", false)) {
-                set_label(self->slm_status,
-                          "✅ 连接测试成功：" +
-                              result.value("text", "服务已响应"));
-              } else {
-                set_label(self->slm_status,
-                          "❌ 连接测试失败：" +
-                              result.value("error", "unknown"));
-              }
-              refresh_playground_ai_gate(*self);
-            });
+        set_core_apply_busy(*self, true);
+        apply_saved_core(*self, false, [self](bool ready) {
+          if (!ready) {
+            set_core_apply_busy(*self, false);
+            set_label(self->slm_status, "Core 用户服务未能启动；请重试");
+            return;
+          }
+          run_async(
+              [] {
+                return vocotype::desktop::unix_json_request(
+                    vocotype::desktop::backend_socket_path(),
+                    {{"type", "polish_text"},
+                     {"text", "这是一次 VoCoType AI 润色连接测试。"}},
+                    120000);
+              },
+              [self](Json result) {
+                set_core_apply_busy(*self, false);
+                if (result.value("success", false)) {
+                  set_label(self->slm_status,
+                            "✅ 连接测试成功：" +
+                                result.value("text", "服务已响应"));
+                } else {
+                  set_label(self->slm_status,
+                            "❌ 连接测试失败：" +
+                                result.value("error", "unknown"));
+                }
+                refresh_playground_ai_gate(*self);
+              });
+        });
       }),
       &window);
   return page.scroller;
@@ -4998,6 +5053,10 @@ void activate(GtkApplication *application, gpointer user_data) {
   window->application = application;
   sui::apply_css();
   window->window = gtk_application_window_new(application);
+  g_signal_connect(window->window, "delete-event",
+                   G_CALLBACK(+[](GtkWidget *, GdkEvent *, gpointer data) -> gboolean {
+                     return static_cast<SettingsWindow *>(data)->core_apply_busy;
+                   }), window);
   gtk_widget_add_events(window->window,
                         GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK);
   g_signal_connect(window->window, "key-press-event",
@@ -5072,14 +5131,24 @@ void activate(GtkApplication *application, gpointer user_data) {
 
   g_signal_connect_swapped(
       save, "clicked", G_CALLBACK(+[](SettingsWindow *self) {
+        if (self->core_apply_busy)
+          return;
         try {
           save_config(*self);
-          const bool ready = restart_core_for_settings();
-          show_settings_message(
-              *self, GTK_MESSAGE_INFO, "设置已保存",
-              ready ? "通用设置、AI 配置和当前输入法框架选项已应用。"
-                    : "配置已写入；Core 将在下一次语音输入时按需启动。");
+          set_core_apply_busy(*self, true);
+          set_label(self->hotkey_status, "配置已写入；正在应用 Core 设置…");
+          apply_saved_core(*self, false, [self](bool ready) {
+            set_core_apply_busy(*self, false);
+            set_label(self->hotkey_status, ready ? "设置已应用" : "Core 启动失败；请重试");
+            show_settings_message(
+                *self, ready ? GTK_MESSAGE_INFO : GTK_MESSAGE_WARNING,
+                "设置已保存",
+                ready ? "通用设置、AI 配置和当前输入法框架选项已应用。"
+                      : "配置已写入；Core 应用失败，再次保存可重试。");
+          });
         } catch (const std::exception &error) {
+          self->applied_core_config.reset();
+          set_core_apply_busy(*self, false);
           show_settings_message(*self, GTK_MESSAGE_ERROR, "保存设置失败",
                                 error.what());
         }

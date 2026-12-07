@@ -43,4 +43,8 @@ const char *fcitx_addon_state_name(FcitxAddonState state);
 std::optional<std::string>
 fcitx_conf_value(const std::filesystem::path &path, const std::string &key);
 
+// The shared Core caches these options at startup, including normalization.
+bool core_restart_required(const Json &before, const Json &after);
+std::string normalize_slm_endpoint(const std::string &endpoint);
+
 } // namespace vocotype::desktop

@@ -276,6 +276,29 @@ protect:
           "文件不存在时应返回 nullopt");
   std::filesystem::remove_all(conf_root);
 
+  require(!core_restart_required(Json::object(), Json::object()),
+          "identical config should not restart");
+  require(!core_restart_required(Json{{"ui", {{"page", "a"}}}},
+                                 Json{{"ui", {{"page", "b"}}}}),
+          "UI-only changes should not restart");
+  require(core_restart_required(Json{{"normalization", {{"enabled", true}}}},
+                                Json{{"normalization", {{"enabled", false}}}}),
+          "cached normalization change must restart");
+  require(core_restart_required(Json::object(), Json{{"slm", {{"enabled", true}}}}),
+          "SLM changes must restart");
+  require(normalize_slm_endpoint(" https://api.example.com  ") ==
+              "https://api.example.com/v1/chat/completions",
+          "root endpoint");
+  require(normalize_slm_endpoint("https://api.example.com/") ==
+              "https://api.example.com/v1/chat/completions",
+          "trailing slash endpoint");
+  require(normalize_slm_endpoint("https://api.example.com/v1") ==
+              "https://api.example.com/v1/chat/completions",
+          "versioned endpoint");
+  require(normalize_slm_endpoint("https://api.example.com/custom?x=1") ==
+              "https://api.example.com/custom?x=1",
+          "custom endpoint must be preserved");
+
   const auto layout_root =
       std::filesystem::temp_directory_path() /
       ("vocotype-config-layout-test-" + std::to_string(getpid()));
