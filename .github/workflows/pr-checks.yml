@@ -28,6 +28,28 @@ jobs:
       - name: Run native test suite
         run: make test
 
+  rime-deploy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install IBus and Rime development dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config \
+            nlohmann-json3-dev libgtk-3-dev libcurl4-openssl-dev libssl-dev \
+            libportaudio2 portaudio19-dev libasound2-dev libibus-1.0-dev \
+            librime-dev rime-data-luna-pinyin
+      - name: Build IBus integration and Rime regression test
+        run: |
+          cmake -S src/desktop -B build/rime -DCMAKE_BUILD_TYPE=Release \
+            -DVOCOTYPE_BUILD_IBUS=ON -DVOCOTYPE_BUILD_RIME=ON -DBUILD_TESTING=ON
+          cmake --build build/rime --target vocotype-ibus-engine vocotype-rime-deploy-tests -j2
+          ctest --test-dir build/rime -R vocotype-rime-deploy-tests --output-on-failure --no-tests=error
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          HOME="$temp" XDG_CONFIG_HOME="$temp/.config" build/rime/vocotype-ibus-engine --deploy-rime
+          test -s "$temp/.config/vocotype/rime/build/default.yaml"
+
   windows:
     runs-on: windows-2025
     steps:

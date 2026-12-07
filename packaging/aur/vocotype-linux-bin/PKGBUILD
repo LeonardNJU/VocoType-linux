@@ -1,0 +1,21 @@
+# Maintainer: Leonard Li
+pkgname=vocotype-linux-bin
+pkgver=5.0.9
+pkgrel=1
+pkgdesc='Offline voice input for IBus and Fcitx 5 (official binary release)'
+arch=('x86_64')
+url='https://github.com/LeonardNJU/VocoType-linux'
+license=('GPL-3.0-or-later' )
+depends=('gtk3' 'portaudio' 'alsa-lib' 'curl' 'openssl' 'ibus' 'librime' 'librime-data' 'fcitx5' )
+provides=("vocotype-linux=$pkgver" "vocotype-linux-runtime")
+conflicts=('vocotype-linux' 'vocotype-linux-ibus' 'vocotype-linux-fcitx5')
+options=('!strip' '!debug')
+source=("https://github.com/LeonardNJU/VocoType-linux/releases/download/v${pkgver}/vocotype-linux-${pkgver}-1-x86_64.pkg.tar.zst")
+noextract=("vocotype-linux-${pkgver}-1-x86_64.pkg.tar.zst")
+sha256sums=('96cdeabbbd798cbc97b0dfda488387a3e938710b102bcac553f46edce893f7f0')
+
+package() {
+  bsdtar -xf "$srcdir/vocotype-linux-${pkgver}-1-x86_64.pkg.tar.zst" \
+    -C "$pkgdir" --exclude .PKGINFO --exclude .BUILDINFO --exclude .MTREE
+  (cd "$pkgdir/usr/lib/vocotype" && sha256sum -c .native-payload.sha256)
+}
