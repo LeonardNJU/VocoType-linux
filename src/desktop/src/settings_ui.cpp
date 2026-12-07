@@ -80,20 +80,25 @@ headerbar {
   border-radius: 8px;
   padding: 8px 15px;
 }
-/* Some GTK themes render suggested-action with mismatched foreground and
-   background colors. Keep the label and fill from the same theme color pair. */
+/* Some themes have low-contrast selected colors (e.g. white on cyan in
+   Breeze). Use the normal foreground/background pair and reserve the
+   selected color for the border, rather than the text. */
 button.suggested-action:not(:disabled) {
   background-image: none;
-  background-color: @theme_selected_bg_color;
-  color: @theme_selected_fg_color;
+  background-color: @theme_base_color;
+  color: @theme_text_color;
+  border: 2px solid @theme_selected_bg_color;
   text-shadow: none;
 }
 button.suggested-action:not(:disabled) label {
-  color: @theme_selected_fg_color;
+  color: @theme_text_color;
   text-shadow: none;
 }
 button.suggested-action:hover:not(:disabled) {
-  background-color: shade(@theme_selected_bg_color, 1.08);
+  background-color: mix(@theme_base_color, @theme_text_color, 0.06);
+}
+button.suggested-action:active:not(:disabled) {
+  background-color: mix(@theme_base_color, @theme_text_color, 0.12);
 }
 stacksidebar row { min-height: 36px; }
 textview { padding: 8px; }
