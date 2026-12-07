@@ -1,0 +1,75 @@
+name: Prepare or sync AUR binary recipe
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 8 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vocotype-aur-sync
+  cancel-in-progress: false
+
+jobs:
+  aur:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install packaging tools
+        run: pacman -Syu --noconfirm --needed git github-cli openssh curl
+      - uses: actions/checkout@v6
+      - name: Generate and build recipe as unprivileged user
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser -u builder --preserve-environment -- bash -c '
+            export HOME=/home/builder
+            packaging/aur/update-bin.sh
+            cd packaging/aur/vocotype-linux-bin
+            makepkg --nodeps --cleanbuild --noconfirm
+          '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vocotype-aur-recipe
+          include-hidden-files: true
+          path: |
+            packaging/aur/vocotype-linux-bin/PKGBUILD
+            packaging/aur/vocotype-linux-bin/.SRCINFO
+      - name: Publish recipe to AUR (explicit opt-in)
+        if: vars.AUR_SYNC_ENABLED == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_KNOWN_HOSTS: ${{ secrets.AUR_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          test -n "$AUR_SSH_PRIVATE_KEY"
+          test -n "$AUR_KNOWN_HOSTS"
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          chmod 700 "$temp"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$temp/key"
+          printf '%s\n' "$AUR_KNOWN_HOSTS" > "$temp/known_hosts"
+          chmod 600 "$temp/key" "$temp/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $temp/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$temp/known_hosts"
+          unset AUR_SSH_PRIVATE_KEY AUR_KNOWN_HOSTS
+          git clone --branch master ssh://aur@aur.archlinux.org/vocotype-linux-bin.git "$temp/aur" || {
+            # Empty AUR repository has no master ref yet.
+            git clone ssh://aur@aur.archlinux.org/vocotype-linux-bin.git "$temp/aur"
+            git -C "$temp/aur" symbolic-ref HEAD refs/heads/master
+          }
+          if [ -f "$temp/aur/PKGBUILD" ]; then
+            grep -Fq 'github.com/LeonardNJU/VocoType-linux' "$temp/aur/PKGBUILD"
+            old=$(sed -n 's/^pkgver=//p' "$temp/aur/PKGBUILD")
+            new=$(sed -n 's/^pkgver=//p' packaging/aur/vocotype-linux-bin/PKGBUILD)
+            test "$(vercmp "$new" "$old")" -ge 0
+          fi
+          cp packaging/aur/vocotype-linux-bin/PKGBUILD packaging/aur/vocotype-linux-bin/.SRCINFO "$temp/aur/"
+          git -C "$temp/aur" add PKGBUILD .SRCINFO
+          if ! git -C "$temp/aur" diff --cached --quiet; then
+            git -C "$temp/aur" -c user.name='VocoType maintainer' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Sync verified VocoType stable release'
+            git -C "$temp/aur" push origin master
+          fi

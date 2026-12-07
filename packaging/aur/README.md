@@ -22,3 +22,11 @@ diff, commit and push. Do not publish beta tags as stable updates.
 
 Until the initial AUR upload succeeds, users can build the recipe locally
 or continue installing the official release with pacman -U.
+
+The scheduled GitHub workflow generates and builds the stable release recipe
+daily. By default it only uploads the reviewed recipe as an Actions artifact.
+To enable automatic AUR pushes, configure repository variable
+AUR_SYNC_ENABLED=true and repository secrets AUR_SSH_PRIVATE_KEY (dedicated,
+registered AUR SSH key) and AUR_KNOWN_HOSTS (independently verified server host
+key). Never disable host verification. The initial push requires the maintainer
+account to be authorized for the package name. Prereleases are excluded.
