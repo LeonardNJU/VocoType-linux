@@ -1,8 +1,8 @@
-# Experimental Fcitx5 Flatpak extension, matching the upstream master branch.
+# Experimental Fcitx5 extension, matching Flathub's stable parent app.
 app-id: org.fcitx.Fcitx5.Addon.VocoType
-branch: master
+branch: stable
 runtime: org.fcitx.Fcitx5
-runtime-version: master
+runtime-version: stable
 sdk: org.kde.Sdk//6.11
 build-extension: true
 separate-locales: false

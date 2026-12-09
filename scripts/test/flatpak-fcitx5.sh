@@ -22,14 +22,40 @@ test -f "$base/bridges/host-backend.sh"
 test -f "$base/bridges/host-settings.sh"
 test -f "$base/bridges/vocotype.conf"
 grep -Fq 'runtime: org.fcitx.Fcitx5' "$manifest"
+grep -Fxq "branch: $EXPECTED_BRANCH" "$manifest"
+grep -Fxq "runtime-version: $EXPECTED_BRANCH" "$manifest"
 grep -Fq 'build-extension: true' "$manifest"
 grep -Fq 'path: source' "$manifest"
 grep -Fq 'path: bridges' "$manifest"
 echo "addon staged correctly"
 FAKE
 chmod +x "$TMP/bin/flatpak-builder"
-PATH="$TMP/bin:$PATH" bash "$ADDON/build-extension.sh" --output "$TMP/output" >"$TMP/build.log"
-grep -Fq 'addon staged correctly' "$TMP/build.log"
+cat > "$TMP/bin/flatpak" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == build-bundle ]]; then
+  [[ "$2" == --runtime && "$5" == org.fcitx.Fcitx5.Addon.VocoType ]]
+  [[ "$6" == "$EXPECTED_BRANCH" ]]
+  touch "$4"
+elif [[ "$1" == info ]]; then
+  [[ "$2" == --user && "$3" == "org.fcitx.Fcitx5//$EXPECTED_BRANCH" ]]
+elif [[ "$1" == install ]]; then
+  [[ "$*" == *"--bundle "* ]]
+  test -f "${!#}"
+else
+  exit 2
+fi
+FAKE
+chmod +x "$TMP/bin/flatpak"
+for branch in stable master; do
+  EXPECTED_BRANCH="$branch" PATH="$TMP/bin:$PATH" bash "$ADDON/build-extension.sh" \
+    --branch "$branch" --output "$TMP/output-$branch" --install >"$TMP/build.log"
+  grep -Fq 'addon staged correctly' "$TMP/build.log"
+  test -f "$TMP/output-$branch/org.fcitx.Fcitx5.Addon.VocoType-$branch.flatpak"
+done
+if PATH="$TMP/bin:$PATH" bash "$ADDON/build-extension.sh" --branch invalid; then
+  echo 'Invalid branch accepted' >&2; exit 1
+fi
 
 # Host bridge only exposes its fixed command; no shell/eval argument injection.
 cat > "$TMP/bin/flatpak-spawn" <<'FAKE'
