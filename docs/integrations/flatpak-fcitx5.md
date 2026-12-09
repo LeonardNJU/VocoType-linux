@@ -25,12 +25,12 @@ systemctl --user status vocotype-flatpak-backend.service
 2. 构建并安装 Flatpak 扩展：
 
 ~~~bash
-flatpak install flathub org.fcitx.Fcitx5
-flatpak install flathub org.kde.Sdk//6.11
+flatpak --user install flathub org.fcitx.Fcitx5//stable
+flatpak --user install flathub org.kde.Sdk//6.11
 bash packaging/flatpak/build-extension.sh --install
 ~~~
 
-扩展名为 org.fcitx.Fcitx5.Addon.VocoType，构建使用本地源码。
+扩展名为 org.fcitx.Fcitx5.Addon.VocoType，默认构建 Flathub 正式版所需的 stable 分支。使用 Fcitx5 上游 nightly/master 分支时，请显式指定 --branch master，且 SDK 必须匹配。构建还会生成 build/flatpak-vocotype-addon 下的本地 .flatpak 扩展包。可从 GitHub Actions 的 Flatpak Fcitx5 addon 工作流获取通过构建测试的实验包（若有成功的运行），不必自行编译。安装本地 bundle 前需要确认来源可信。
 
 3. 只有在**理解权限影响并确认信任整个 Fcitx5 Flatpak 及其他 addon**之后，显式授予宿主机执行权限：
 
