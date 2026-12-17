@@ -1,4 +1,5 @@
 #include "vocotype/core/offline_asr.hpp"
+#include "vocotype/common/spacing.hpp"
 
 #ifdef _WIN32
 #include "win_support.hpp"
@@ -90,7 +91,8 @@ Json error_response(const std::string &error) {
 
 OfflineAsrProcess::OfflineAsrProcess(OfflineAsrConfig config,
                                      NormalizationConfig normalization)
-    : config_(std::move(config)), normalizer_(normalization) {}
+    : config_(std::move(config)), normalization_(std::move(normalization)),
+      normalizer_(normalization_) {}
 
 bool OfflineAsrProcess::enabled() const noexcept { return config_.enabled; }
 
@@ -175,6 +177,16 @@ std::filesystem::path OfflineAsrProcess::resolve_model_dir(
     candidates.emplace_back(expand_user_path(configured_dir));
   }
   if (!model_name.empty()) {
+    // Match the ModelScope model manager's MODELSCOPE_CACHE/models layout.
+    // Previously downloads into a configured cache were invisible to Core.
+    const std::string modelscope_cache = environment_value("MODELSCOPE_CACHE");
+    if (!modelscope_cache.empty())
+      candidates.emplace_back(std::filesystem::path(modelscope_cache) /
+                              "models" / model_name);
+    const std::string xdg_cache = environment_value("XDG_CACHE_HOME");
+    if (!xdg_cache.empty())
+      candidates.emplace_back(std::filesystem::path(xdg_cache) /
+                              "modelscope/hub/models" / model_name);
     const std::string home = environment_value("HOME");
     if (!home.empty()) {
       candidates.emplace_back(std::filesystem::path(home) / ".cache" /
@@ -272,6 +284,12 @@ Json OfflineAsrProcess::transcribe(const Json &request) {
 std::string OfflineAsrProcess::normalize_text(const std::string &text) {
   std::lock_guard lock(request_mutex_);
   return normalizer_.normalize(text);
+}
+
+std::string OfflineAsrProcess::format_final_text(std::string text) const {
+  return normalization_.space_between_cjk_and_ascii
+             ? vocotype::common::space_between_cjk_and_ascii(std::move(text))
+             : text;
 }
 
 std::string OfflineAsrProcess::build_native_hotwords(const std::string &extra) {

@@ -54,6 +54,18 @@ void RecorderProcess::start(const std::string &executable,
                             EventCallback callback) {
   if (running())
     throw std::runtime_error("recorder is already running");
+#ifdef __APPLE__
+  // Do not overlap another HAL start with a cancelled operation still unwinding.
+  // This gate never records while idle and clears when the old child is reaped.
+  static std::mutex launch_mutex;
+  static std::weak_ptr<State> previous_capture;
+  std::lock_guard launch_lock(launch_mutex);
+  if (const auto previous = previous_capture.lock()) {
+    std::lock_guard previous_lock(previous->mutex);
+    if (previous->cancel_requested && !previous->finished)
+      throw std::runtime_error("麦克风仍在清理上一段录音，请稍后重试");
+  }
+#endif
 
   int input_pipe[2]{};
   int output_pipe[2]{};
@@ -91,6 +103,9 @@ void RecorderProcess::start(const std::string &executable,
   state->stdin_fd = input_pipe[1];
   state->stdout_fd = output_pipe[0];
   state_ = state;
+#ifdef __APPLE__
+  previous_capture = state;
+#endif
 
   std::thread([state, callback = std::move(callback)] {
     int output_fd = -1;
@@ -201,9 +216,19 @@ void RecorderProcess::cancel_async() {
     std::remove(audio_path.c_str());
   if (child_pid > 0) {
     std::thread([state, child_pid] {
-      std::this_thread::sleep_for(std::chrono::milliseconds(250));
-      std::lock_guard lock(state->mutex);
-      if (!state->finished && state->pid == child_pid)
+      // Return to the UI immediately, but let a cancelled CoreAudio start
+      // finish its own shutdown. Killing it after 250 ms cuts through HAL
+      // initialization. The recorder's 8-second startup watchdog remains the
+      // primary bound; this is a final fallback, not extra recording time.
+#ifdef __APPLE__
+      constexpr auto grace = std::chrono::seconds(9);
+#else
+      constexpr auto grace = std::chrono::milliseconds(250);
+#endif
+      std::unique_lock lock(state->mutex);
+      if (!state->changed.wait_for(lock, grace, [&] {
+            return state->finished || state->pid != child_pid;
+          }))
         kill(child_pid, SIGKILL);
     }).detach();
   }
@@ -218,6 +243,42 @@ void RecorderProcess::cancel() {
   std::unique_lock lock(state->mutex);
   state->changed.wait(lock, [&] { return state->finished; });
   const std::string audio_path = std::move(state->audio_path);
+  lock.unlock();
+  if (!audio_path.empty())
+    std::remove(audio_path.c_str());
+}
+
+void RecorderProcess::abort_startup() {
+  const auto state = state_;
+  if (!state)
+    return;
+
+  std::string audio_path;
+  pid_t child_pid = -1;
+  {
+    std::lock_guard lock(state->mutex);
+    state->stop_requested = true;
+    state->cancel_requested = true;
+    audio_path = std::move(state->audio_path);
+    if (state->stdin_fd >= 0) {
+      close(state->stdin_fd);
+      state->stdin_fd = -1;
+    }
+    child_pid = state->pid;
+    // This path is intentionally stronger than normal cancellation. It is
+    // used only after the caller has observed that no first PCM block arrived
+    // and the CoreAudio start is considered wedged. Terminating the disposable
+    // recorder process forces macOS to tear down that HAL client so a fresh
+    // attempt can be made without overlapping the old stream.
+    if (child_pid > 0)
+      kill(child_pid, SIGKILL);
+  }
+  if (!audio_path.empty())
+    std::remove(audio_path.c_str());
+
+  std::unique_lock lock(state->mutex);
+  state->changed.wait(lock, [&] { return state->finished; });
+  audio_path = std::move(state->audio_path);
   lock.unlock();
   if (!audio_path.empty())
     std::remove(audio_path.c_str());

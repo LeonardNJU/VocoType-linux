@@ -10,6 +10,11 @@ Linux：
 vocotype-settings
 ```
 
+Fcitx 5 用户也可以从配置工具的附加组件列表选择
+**VoCoType 语音输入 → 配置**。Fcitx 会直接启动同一个 `vocotype-settings`，
+而不是生成另一套只能修改部分选项的表单；运行模块仍通过正式配置接口加载并
+保存 Fcitx 专属字段。
+
 macOS：从 `/Applications`打开 **VoCoType-linux**。首次启动还会安装或升级内置 InputMethodKit组件。
 
 源码树可先运行对应安装器：
@@ -35,7 +40,10 @@ bash scripts/install/ibus/install.sh --install-system-deps --download-models
 
 可配置输入设备、采样率、最短录音、实时 preedit、ITN，并管理：
 
-- Fcitx 状态面板的 `minimal` / `animated` 样式；
+- 识别后的中文与英文/数字之间的空格；
+- Fcitx 状态面板的 `minimal`（简洁）、`ultra_minimal`（极简）与
+  `animated` 样式；极简模式在录音和松键后的处理阶段循环显示省略号，
+  不展示润色中间结果；
 - 存在未提交预编辑时是否阻止录音；
 - 提交时是否移除尾部句号；
 - 三套可录制的语音快捷键及冲突校验；
@@ -50,6 +58,8 @@ ITN页直接调用 C++ Core预览数字、日期、时间、距离和金额格�
 ## AI 润色与语音编辑
 
 AI 页配置 OpenAI-compatible endpoint、model、API key、超时、最短字符数、SSE、thinking 与语音编辑开关。默认编辑快捷键是 `Ctrl+F9`，但可在通用设置中重新录制。测试请求由 C++ libcurl/SSE 客户端执行，不启动或管理模型进程。
+
+“后处理模板”页单独保存命名的系统提示词和全局语义词汇。可在不重启服务的情况下创建、复制、重命名、选择或删除模板；词汇的 canonical、aliases 与适用语境会随模板作为模型上下文传递，因此不会用本地精确替换误改同形词。
 
 ## Playground
 

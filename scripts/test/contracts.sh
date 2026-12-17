@@ -196,10 +196,9 @@ for token in \
   rg -Fq -- "$token" src/desktop scripts/install/common/install-native-user.sh || \
     fail "Issue #4 Fcitx repair capability missing: $token"
 done
-rg -Fq 'app-org.fcitx.Fcitx5@autostart.service' "$settings" ||   fail "settings repair does not restart Fcitx through the desktop session"
-if rg -Fq 'run_command({"fcitx5", "-r", "-d"})' "$settings"; then
-  fail "settings repair can launch Fcitx without desktop environment checks"
-fi
+bash scripts/test/fcitx-restart.sh || fail "Fcitx desktop restart policy failed"
+bash scripts/test/flatpak-fcitx5.sh || fail "Flatpak Fcitx5 extension/bridge contract failed"
+bash scripts/test/recorder-silence.sh || fail "recorder silence cleanup failed"
 
 # Core lifecycle must use the persistent user service when installed. A
 # settings window must never replace it with a parent-bound temporary child.
@@ -239,6 +238,95 @@ rg -Fq 'prewarm_offline_asr(socket, config, asr_lease)' src/integrations/macos/V
   fail "macOS does not prewarm final ASR at recording start"
 rg -Fq 'wait_for_asr_prepare(asr_lease' src/integrations/macos/VocoTypeInputController.mm || \
   fail "macOS final ASR does not wait for recording-time preparation"
+for token in \
+  'kMicrophoneStartupNoticeDelayMs = 1200' \
+  'recording_status_for_mode(VoiceMode mode)' \
+  'microphone_startup_notice_due' \
+  '[self showStatus:recording_status_for_mode(mode)]' \
+  '[strong_self showStatus:microphone_starting_status_for_mode(mode)]'; do
+  rg -Fq "$token" src/integrations/macos/VocoTypeInputController.mm || \
+    fail "macOS microphone startup UI can flash before a real slow-start condition: $token"
+done
+for token in \
+  'startup_timeout_ms = 8000' \
+  '"--startup-timeout-ms"' \
+  '"microphone_start_timeout"'; do
+  rg -Fq -- "$token" src/desktop/src/audio_recorder_main.cpp || \
+    fail "macOS recorder no longer exposes a bounded configurable microphone startup watchdog: $token"
+done
+for token in 'first_audio_started_ns' '--emit-levels' '--no-preview'; do
+  rg -Fq -- "$token" src/desktop/src/audio_recorder_main.cpp || \
+    fail "macOS timed recorder no longer measures from real PCM or exposes isolated Playground capture: $token"
+done
+for token in 'recorder_parent_pid' 'kCaptureStopGrace' 'cleanup_forced' 'coreaudio_stop_timeout'; do
+  rg -Fq -- "$token" src/desktop/src/audio_recorder_main.cpp || \
+    fail "macOS recorder can outlive its parent or wedge forever during CoreAudio StopIO: $token"
+done
+rg -Fq 'vocotype-macos-no-orphan-recorder' src/integrations/macos/CMakeLists.txt || \
+  fail "macOS test suite no longer checks that Settings exit cannot orphan a recorder"
+for token in 'capture_recording_via_helper' '"--emit-levels"' '"--no-preview"'; do
+  rg -Fq -- "$token" src/desktop/src/settings_backend.cpp || \
+    fail "macOS Playground capture no longer uses the watchdog-protected recorder helper: $token"
+done
+for token in \
+  'Json probe_microphone(int startup_timeout_ms)' \
+  'Json reset_microphone(int startup_timeout_ms)' \
+  '"microphone_capture"' \
+  'settings::overview_status(version, microphoneGranted)' \
+  '@"麦克风实际采集"' \
+  '@"检测麦克风"' \
+  '@"重置麦克风"' \
+  '深度重启 CoreAudio'; do
+  rg -Fq -- "$token" src/desktop/src/settings_backend.cpp \
+    src/integrations/macos/VocoTypeApplicationController.mm || \
+    fail "macOS Dashboard/Doctor can no longer detect or reset a real microphone capture failure: $token"
+done
+for token in \
+  'kMicrophoneStartupRetryTimeoutMs = 1800' \
+  'microphone_start_retries' \
+  'CoreAudio startup appears wedged; recycling recorder once' \
+  'stalled->abort_startup()' \
+  'cancelled recorder cleanup finished after' \
+  'retrying microphone recorder'; do
+  rg -Fq -- "$token" src/integrations/macos/VocoTypeInputController.mm || \
+    fail "macOS F9 no longer automatically retries one wedged microphone startup: $token"
+done
+mac_install=packaging/macos/install.command
+mac_dmg=packaging/macos/build-dmg.sh
+rg -Fq '"$OLD_TOOL" --disable "$IDENTIFIER"' "$mac_install" || \
+  fail "macOS installer does not disable the old input source before replacement"
+for token in \
+  'security find-identity -v -p codesigning' \
+  '/Developer ID Application:/{print $2; exit}' \
+  '/Apple Development:/{print $2; exit}' \
+  'repeatedly installing same-bundle-ID ad-hoc builds can invalidate an'; do
+  rg -Fq "$token" "$mac_dmg" || \
+    fail "macOS package build can fall back to ad-hoc signing before using a stable local Apple identity: $token"
+done
+release_workflow=.github/workflows/release.yml
+for token in \
+  'release_signed: ${{ steps.macos-signing.outputs.release_signed }}' \
+  'echo "release_signed=false" >> "$GITHUB_OUTPUT"' \
+  'Refuse publishing an ad-hoc macOS artifact' \
+  "needs.macos.outputs.release_signed != 'true'" \
+  'The GitHub macOS runner only produced an ad-hoc test DMG.'; do
+  rg -Fq "$token" "$release_workflow" || \
+    fail "release workflow can publish a test-only ad-hoc macOS DMG: $token"
+done
+mac_copy_line=$(grep -nF 'ditto "$SOURCE_INPUT" "$INPUT_DESTINATION"' "$mac_install" | head -1 | cut -d: -f1)
+mac_final_kill_line=$(grep -nF 'pkill -f "$INPUT_DESTINATION/Contents/MacOS/VoCoTypeLinuxInputMethod"' "$mac_install" | tail -1 | cut -d: -f1)
+mac_final_activate_line=$(grep -nF '"$TOOL" --activate "$IDENTIFIER"' "$mac_install" | tail -1 | cut -d: -f1)
+if [[ -z "$mac_copy_line" || -z "$mac_final_kill_line" || -z "$mac_final_activate_line" ]] || \
+   (( mac_final_kill_line <= mac_copy_line || mac_final_activate_line <= mac_final_kill_line )); then
+  fail "macOS installer does not force a fresh InputMethod process after the final bundle is installed"
+fi
+for token in \
+  'Contents/MacOS/VoCoTypeLinuxInputMethod' \
+  '(void)run_task(@"/usr/bin/pkill", @[ @"-f", inputExecutable ], nil);' \
+  '输入法组件已安装，但最终进程重启失败'; do
+  rg -Fq "$token" src/integrations/macos/VocoTypeRuntime.mm || \
+    fail "macOS in-app upgrade does not enforce a final InputMethod process restart: $token"
+done
 for service in scripts/install/common/install-native-user.sh \
                packaging/common/systemd/vocotype-fcitx5-backend.service; do
   rg -Fq 'Restart=always' "$service" || \
@@ -246,10 +334,10 @@ for service in scripts/install/common/install-native-user.sh \
 done
 
 
-# The tracked source tree contains no Python implementation or dependency
-# manifest. Local build caches and historical staging directories are ignored.
-if git ls-files '*.py' | grep -q .; then
-  fail "Python source remains in the repository"
+# Product code stays native; Python is allowed only in development tests.
+# Installed/build paths are checked separately above.
+if git ls-files '*.py' ':!:scripts/test/**' | grep -q .; then
+  fail "Python source remains outside development tests"
 fi
 if git ls-files 'pyproject.toml' 'uv.lock' 'requirements*.txt' | grep -q .; then
   fail "Python dependency manifest remains in the repository"
@@ -599,7 +687,9 @@ old_sequence = """save_config(*self);
             (void)restart_fcitx_with_vocotype();"""
 assert old_sequence not in source
 assert '"SetConfig", "sv"' in source
-assert "verify_fcitx_config_values(query_live_fcitx_config(), values);" in source
+assert 'const Json live = query_live_fcitx_config();' in source
+assert 'write_fcitx_config_file(values);' in source
+assert 'verify_fcitx_config_values(live, values);' in source
 PY_FCITX_SAVE
 for token in 'hotkeys.value("transcribe"' 'hotkeys.value("polish"' \
              'hotkeys.value("edit"' 'hotkey_mask'; do
@@ -609,6 +699,29 @@ done
 if rg -Fq 'if (keyval == IBUS_KEY_F9)' src/desktop/src/ibus_main.cpp; then
   fail "IBus still hard-codes F9 in its key event handler"
 fi
+
+# Issue #77: the IBus candidate orientation stays configurable end-to-end.
+# ibus.json may carry framework-only keys; hotkey saves and layout migration
+# must preserve them, legacy detection must not swallow them, and the engine
+# must apply the orientation to every lookup table it builds.
+for token in 'candidates_horizontal' 'ibus_lookup_table_set_orientation'; do
+  rg -Fq "$token" src/desktop/src/ibus_main.cpp || \
+    fail "IBus engine candidate orientation wiring is missing: $token"
+done
+# config.json may carry 0/1 numbers for switches; value<bool>() would throw and
+# silently drop the rest of load_engine_config (hotkeys and orientation).
+rg -Fq 'config_bool(slm, "enable_thinking", false)' src/desktop/src/ibus_main.cpp || \
+  fail "IBus config load aborts on numeric switch values"
+for token in 'Json normalize_ibus_config' \
+             'bool read_ibus_candidates_horizontal()' \
+             'void write_ibus_candidates_horizontal(bool horizontal)'; do
+  rg -Fq -- "$token" src/desktop/src/config.cpp || \
+    fail "IBus candidate orientation config support is missing: $token"
+done
+rg -Fq '!= "candidates_horizontal"' src/desktop/src/config.cpp || \
+  fail "legacy ibus.json detection does not exempt framework-only keys"
+rg -Fq 'ibus_candidates_horizontal' src/desktop/src/settings_main.cpp || \
+  fail "settings does not expose the IBus candidate orientation switch"
 
 # macOS must be built from a clean arm64 runner and join the exact Release set.
 for workflow in .github/workflows/ci.yml .github/workflows/release.yml; do

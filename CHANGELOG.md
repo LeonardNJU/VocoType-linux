@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- “数字与格式（ITN）”新增“中文与英文/数字间空格”开关。开启后在相邻中文与 ASCII 英文或数字之间添加空格，默认关闭。
+- Fcitx5 adds `PanelStyle=ultra_minimal`: recording and post-release processing use a compact ellipsis animation while keeping live recognition preview and hiding polish intermediates. Existing `minimal` is relabeled as concise; `animated` is unchanged.
+
+### Changed
+
+- Add editable SLM post-processing profiles and contextual vocabulary, reloaded for each post-processing request and managed from Settings.
+- Make the Fcitx5 VoCoType configuration entry open the existing full Settings center, which owns the three voice-hotkey recorders and conflict validation.
+
+### Fixed
+
+- Preserve existing custom Fcitx5 voice hotkeys when unrelated settings are saved, including `Shift+Space`.
+
+## [5.0.9] - 2026-09-14
+
+### Fixed
+
+- macOS recorder helpers now monitor their launching parent and hard-exit if InputMethod/Settings disappears, preventing launchd-adopted orphan recorders from remaining attached to CoreAudio. A real failure captured during development left a recorder alive for over an hour, blocked in `AudioOutputUnitStop → AudioDeviceStop → HAL mutex`.
+- macOS recording shutdown now has a bounded CoreAudio StopIO grace period. If all useful PCM was already captured but HAL teardown wedges, the recorder first salvages the WAV and emits the normal audio result, then exits without running the stuck HAL destructor path. This prevents a completed recording from poisoning later microphone starts while preserving the user's speech.
+- Restore the macOS cancelled-recorder cleanup protections alongside the delayed startup-status UI, so the current mainline retains the safer CoreAudio teardown behavior while adding automatic recovery.
+- Allow `Shift+Space` in Settings validation, matching the Fcitx5 module and preventing an existing user binding from being reset to `Shift+F9` when unrelated settings are saved.
+- Distinguish microphone startup failure from a genuinely short recording. On startup timeout, report a possible system-audio capture conflict only when the specifically observed helper is present; this advisory never terminates other applications.
+- macOS Dashboard and Doctor now distinguish “input device exists / permission granted” from **real microphone capture health**. When permission is available they launch a short isolated recorder probe and require an actual PCM block; a wedged CoreAudio input path is reported as a failure instead of looking healthy just because devices enumerate successfully.
+- Added **Detect Microphone** and **Reset Microphone** controls to the macOS Dashboard, with the reset action also available from Doctor. The normal reset terminates stale VoCoType recorder children, restarts the InputMethod process boundary, reactivates the Palette input source, and immediately verifies real PCM capture.
+- If the VoCoType-scoped reset still cannot obtain PCM, Settings now offers an explicit **Deep Restart CoreAudio** action. It uses the normal macOS administrator authorization dialog, restarts `coreaudiod`, then reactivates VoCoType and re-runs the capture probe instead of silently claiming the microphone was reset.
+- F9 now automatically recycles one recorder process when the first PCM block has still not arrived after the delayed startup state. It waits for the cancelled child to finish unwinding before retrying, so a new HAL stream is never overlapped with the old one; if the retry also fails, the UI fails fast and points to Dashboard → Reset Microphone.
+- The macOS recorder startup watchdog is now configurable internally. Dashboard/Doctor use a short probe timeout and receive a structured `microphone_start_timeout` result, while ordinary recording keeps the longer safety watchdog.
+
+
+## [5.0.8] - 2026-09-13
+
+### Fixed
+
+- macOS F9 now shows the normal recording state immediately and only switches to “正在启动麦克风…” if the first PCM block is still missing after 1.2 seconds. Normal ~150 ms microphone starts therefore have no startup-state flash or redundant recording→ready transition; a genuinely slow start remains visible and returns to the recording state once CoreAudio becomes ready.
+- macOS local packaging now auto-discovers an available Developer ID Application or Apple Development signing identity before allowing ad-hoc fallback. Reinstalling same-bundle-ID ad-hoc builds changes the TCC code requirement and can leave the microphone toggle visually enabled while the new InputMethod/Settings binary no longer matches the stored grant.
+- The release workflow now marks its CI-built ad-hoc macOS DMG as test-only and hard-blocks `publish=true` while that is the only macOS artifact. Formal releases must replace it with a stable Apple-signed DMG before publication.
+- macOS microphone startup watchdog now allows 8 seconds instead of 5 seconds as a defensive fallback. Subsequent diagnosis showed that the long `AudioDeviceStart` stalls observed during development correlated with TCC code-requirement mismatches from ad-hoc/hot-re-signed local builds; stable Apple signing is the primary fix rather than treating multi-second startup as normal hardware wake latency.
+- macOS timed recorder sessions now start their requested duration from the first real PCM block instead of process launch. The Settings Playground records through the isolated recorder helper with waveform level events and no streaming-ASR preview, so permission/startup latency does not consume the 3-second capture window and a genuine CoreAudio hang cannot wedge the Settings process.
+- macOS upgrades now disable the old input source before replacing its bundle and force a final InputMethod process restart only after the new bundle is fully installed and registered. This prevents a stale in-memory input-method executable from remaining responsible for a newly signed on-disk bundle, which can make TCC microphone identity attribution fail intermittently even though the replacement bundle passes `codesign` verification.
+- The Settings App embedded-input-method updater now enforces the same final process boundary after activation, so both DMG installs and in-app upgrades converge on a fresh process loaded from the final installed bundle.
+
 ## [5.0.7] - 2026-09-11
 
 ### Fixed

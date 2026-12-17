@@ -1,0 +1,28 @@
+pkgbase = vocotype-linux-bin
+	pkgdesc = Offline voice input for IBus and Fcitx 5 (official binary release)
+	pkgver = 5.0.9
+	pkgrel = 1
+	url = https://github.com/LeonardNJU/VocoType-linux
+	arch = x86_64
+	license = GPL-3.0-or-later
+	depends = gtk3
+	depends = portaudio
+	depends = alsa-lib
+	depends = curl
+	depends = openssl
+	depends = ibus
+	depends = librime
+	depends = librime-data
+	depends = fcitx5
+	provides = vocotype-linux=5.0.9
+	provides = vocotype-linux-runtime
+	conflicts = vocotype-linux
+	conflicts = vocotype-linux-ibus
+	conflicts = vocotype-linux-fcitx5
+	noextract = vocotype-linux-5.0.9-1-x86_64.pkg.tar.zst
+	options = !strip
+	options = !debug
+	source = https://github.com/LeonardNJU/VocoType-linux/releases/download/v5.0.9/vocotype-linux-5.0.9-1-x86_64.pkg.tar.zst
+	sha256sums = 96cdeabbbd798cbc97b0dfda488387a3e938710b102bcac553f46edce893f7f0
+
+pkgname = vocotype-linux-bin

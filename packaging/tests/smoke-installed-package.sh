@@ -84,8 +84,10 @@ else
   ! runtime_executable vocotype-ibus-engine >/dev/null 2>&1
 fi
 
+[[ -x /usr/bin/vocotype-fcitx5-backend ]]
+[[ -f /usr/lib/systemd/user/vocotype-fcitx5-backend.service ||
+   -f /usr/lib64/systemd/user/vocotype-fcitx5-backend.service ]]
 if [[ "$includes_fcitx" == true ]]; then
-  [[ -x /usr/bin/vocotype-fcitx5-backend ]]
   [[ -x /usr/bin/vocotype-fcitx5-recorder ]]
   [[ -f /usr/share/fcitx5/addon/vocotype.conf ]]
   module=$(find /usr/lib64 /usr/lib -path '*/fcitx5/vocotype.so' \
@@ -93,12 +95,12 @@ if [[ "$includes_fcitx" == true ]]; then
   [[ -n "$module" ]]
   ldd -r "$module" >/dev/null
 else
-  [[ ! -e /usr/bin/vocotype-fcitx5-backend ]]
   [[ ! -e /usr/share/fcitx5/addon/vocotype.conf ]]
 fi
 
 bash -n /usr/share/vocotype/scripts/install/common/install-native-user.sh
 bash -n /usr/share/vocotype/scripts/install/common/uninstall-native-user.sh
+bash -n /usr/share/vocotype/scripts/install/common/reapply-kde-input-method.sh
 [[ "$includes_ibus" != true ]] || "$(dirname "$0")/smoke-ibus-registry.sh"
 [[ "$includes_fcitx" != true ]] || "$(dirname "$0")/smoke-fcitx-addon.sh"
 echo "PACKAGE_NATIVE_RUNTIME_OK version=$expected_version flavor=$flavor"

@@ -91,6 +91,14 @@ install -Dm755 "$PROJECT_DIR/scripts/install/common/install-native-user.sh" \
   "$source_root/scripts/install/common/install-native-user.sh"
 install -Dm755 "$PROJECT_DIR/scripts/install/common/uninstall-native-user.sh" \
   "$source_root/scripts/install/common/uninstall-native-user.sh"
+install -Dm755 "$PROJECT_DIR/scripts/install/common/reapply-kde-input-method.sh" \
+  "$source_root/scripts/install/common/reapply-kde-input-method.sh"
+
+install -Dm644 "$PROJECT_DIR/scripts/install/common/desktop-integration.sh" \
+  "$source_root/scripts/install/common/desktop-integration.sh"
+install -Dm644 "$PROJECT_DIR/resources/desktop/io.github.LeonardNJU.VoCoType.Settings.desktop" \
+  "$source_root/resources/desktop/io.github.LeonardNJU.VoCoType.Settings.desktop"
+install -Dm644 "$PROJECT_DIR/web/icon-192.png" "$source_root/web/icon-192.png"
 
 # Compile the desktop/runtime-facing programs for the target distribution.
 cmake -S "$PROJECT_DIR/src/desktop" -B "$DESKTOP_BUILD" \
@@ -161,15 +169,18 @@ else
   echo "Native ASR bundle missing; development staging is incomplete" >&2
 fi
 
+# Both IBus-only and Fcitx installations need a persistent Core service.
+install -Dm755 "$PROJECT_DIR/packaging/common/bin/vocotype-fcitx5-backend" \
+  "$DESTDIR$PREFIX/bin/vocotype-fcitx5-backend"
+install -Dm644 "$PROJECT_DIR/packaging/common/systemd/vocotype-fcitx5-backend.service" \
+  "$DESTDIR$PREFIX/lib/systemd/user/vocotype-fcitx5-backend.service"
+
 if [[ "$INCLUDES_FCITX5" == true ]]; then
-  install -Dm755 "$PROJECT_DIR/packaging/common/bin/vocotype-fcitx5-backend" \
-    "$DESTDIR$PREFIX/bin/vocotype-fcitx5-backend"
+  # The recorder and addon remain Fcitx-specific.
   install -Dm755 "$PROJECT_DIR/packaging/common/bin/vocotype-fcitx5-recorder" \
     "$DESTDIR$PREFIX/bin/vocotype-fcitx5-recorder"
   install -Dm644 "$PROJECT_DIR/src/integrations/fcitx5/data/vocotype.conf" \
     "$DESTDIR$PREFIX/share/fcitx5/addon/vocotype.conf"
-  install -Dm644 "$PROJECT_DIR/packaging/common/systemd/vocotype-fcitx5-backend.service" \
-    "$DESTDIR$PREFIX/lib/systemd/user/vocotype-fcitx5-backend.service"
   if [[ "$SKIP_MODULE_BUILD" != true ]]; then
     if [[ "$LIBDIR" == "$PREFIX/"* ]]; then cmake_libdir=${LIBDIR#"$PREFIX/"}
     elif [[ "$LIBDIR" == /* ]]; then cmake_libdir=${LIBDIR#/}

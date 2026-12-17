@@ -322,4 +322,55 @@ const char *fcitx_addon_state_name(FcitxAddonState state) {
   return "unavailable";
 }
 
+std::optional<std::string>
+fcitx_conf_value(const std::filesystem::path &path, const std::string &key) {
+  std::ifstream input(path);
+  if (!input)
+    return std::nullopt;
+  const std::string active_prefix = key + "=";
+  const std::string commented_prefix = "# " + active_prefix;
+  std::optional<std::string> commented;
+  std::string line;
+  while (std::getline(input, line)) {
+    if (line.rfind(active_prefix, 0) == 0)
+      return line.substr(active_prefix.size());
+    if (line.rfind(commented_prefix, 0) == 0) {
+      const std::string value = line.substr(commented_prefix.size());
+      if (!value.empty())
+        commented = value; // 记录文档化的默认值，继续寻找明文行
+      else if (!commented)
+        commented = std::string(); // "# Key="：存在但值为空
+    }
+  }
+  return commented;
+}
+
+bool core_restart_required(const Json &before, const Json &after) {
+  // Treat all shared config except presentation-only UI as potentially cached.
+  Json left = before;
+  Json right = after;
+  left.erase("ui");
+  right.erase("ui");
+  return left != right;
+}
+
+std::string normalize_slm_endpoint(const std::string &endpoint) {
+  const auto first = endpoint.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos)
+    return "";
+  const auto last = endpoint.find_last_not_of(" \t\r\n");
+  std::string url = endpoint.substr(first, last - first + 1);
+  const auto scheme = url.find("://");
+  if (scheme == std::string::npos)
+    return url;
+  // Preserve explicitly specified paths and query/fragment-bearing URLs.
+  const auto path = url.find_first_of("/?#", scheme + 3);
+  if (path == std::string::npos)
+    return url + "/v1/chat/completions";
+  const auto suffix = url.substr(path);
+  if (suffix == "/" || suffix == "/v1" || suffix == "/v1/")
+    return url.substr(0, path) + "/v1/chat/completions";
+  return url;
+}
+
 } // namespace vocotype::desktop

@@ -1,5 +1,6 @@
 #include "vocotype/common/terms_yaml.hpp"
 #include "vocotype/desktop/audio.hpp"
+#include "vocotype/desktop/audio_quality.hpp"
 #include "vocotype/desktop/config.hpp"
 #include "vocotype/desktop/fcitx_profile.hpp"
 #include "vocotype/desktop/hotkey.hpp"
@@ -46,6 +47,15 @@ int main() {
   require(audio_probe_stderr.empty(),
           "audio enumeration must not emit ALSA/JACK probe noise");
 
+  require(!has_usable_microphone_signal({}), "empty microphone capture rejected");
+  require(!has_usable_microphone_signal(std::vector<std::int16_t>(16000, 0)),
+          "digital silence rejected");
+  require(!has_usable_microphone_signal(std::vector<std::int16_t>(16000, 2)),
+          "near-zero mic noise rejected");
+  require(has_usable_microphone_signal(std::vector<std::int16_t>(16000, 100)),
+          "quiet but real speech preserved");
+  require(has_usable_microphone_signal({0, -32768, 0}),
+          "negative PCM16 peak handled without overflow");
   const std::vector<std::int16_t> source{0, 1000, 2000, 3000};
   const auto doubled = resample_linear(source, 4, 8);
   assert(doubled.size() == 8);
@@ -102,6 +112,7 @@ int main() {
   assert(hotkey_safety_error(parse_hotkey("Ctrl+C")).find("常用系统") !=
          std::string::npos);
   assert(hotkey_safety_error(parse_hotkey("Alt_R")).empty());
+  assert(hotkey_safety_error(parse_hotkey("Shift+space")).empty());
   assert(hotkey_safety_error(parse_hotkey("F8")).empty());
   assert(hotkey_safety_error(parse_hotkey("Ctrl+Shift+F8")).empty());
 
@@ -234,6 +245,60 @@ protect:
   assert((migrated_stat.st_mode & 0777) == 0600);
   std::filesystem::remove_all(test_root);
 
+  // Fcitx 会把等于默认值的配置项写成注释，读取时必须识别。
+  const auto conf_root =
+      std::filesystem::temp_directory_path() /
+      ("vocotype-fcitx-conf-test-" + std::to_string(getpid()));
+  std::filesystem::remove_all(conf_root);
+  std::filesystem::create_directories(conf_root);
+  const auto conf = conf_root / "vocotype.conf";
+  {
+    std::ofstream output(conf);
+    output << "# 按住说话主键\n"
+              "PTTKey=Alt_R\n"
+              "# 按住说话并执行语音编辑\n"
+              "# EditKey=Control+F9\n"
+              "# PanelStyle=\n"
+              "# 最短有效录音时长（毫秒）\n"
+              "# MinRecordingMs=1000\n";
+  }
+  require(fcitx_conf_value(conf, "PTTKey").value_or("") == "Alt_R",
+          "明文配置项未被读取");
+  require(fcitx_conf_value(conf, "EditKey").value_or("") == "Control+F9",
+          "注释形式的默认值被误判为未持久化");
+  require(fcitx_conf_value(conf, "PanelStyle").has_value() &&
+              fcitx_conf_value(conf, "PanelStyle").value().empty(),
+          "\"# Key=\" 形式应解析为空值而非缺失");
+  require(!fcitx_conf_value(conf, "Missing").has_value(),
+          "不存在的键应返回 nullopt");
+  require(!fcitx_conf_value(conf_root / "nonexistent.conf", "EditKey")
+               .has_value(),
+          "文件不存在时应返回 nullopt");
+  std::filesystem::remove_all(conf_root);
+
+  require(!core_restart_required(Json::object(), Json::object()),
+          "identical config should not restart");
+  require(!core_restart_required(Json{{"ui", {{"page", "a"}}}},
+                                 Json{{"ui", {{"page", "b"}}}}),
+          "UI-only changes should not restart");
+  require(core_restart_required(Json{{"normalization", {{"enabled", true}}}},
+                                Json{{"normalization", {{"enabled", false}}}}),
+          "cached normalization change must restart");
+  require(core_restart_required(Json::object(), Json{{"slm", {{"enabled", true}}}}),
+          "SLM changes must restart");
+  require(normalize_slm_endpoint(" https://api.example.com  ") ==
+              "https://api.example.com/v1/chat/completions",
+          "root endpoint");
+  require(normalize_slm_endpoint("https://api.example.com/") ==
+              "https://api.example.com/v1/chat/completions",
+          "trailing slash endpoint");
+  require(normalize_slm_endpoint("https://api.example.com/v1") ==
+              "https://api.example.com/v1/chat/completions",
+          "versioned endpoint");
+  require(normalize_slm_endpoint("https://api.example.com/custom?x=1") ==
+              "https://api.example.com/custom?x=1",
+          "custom endpoint must be preserved");
+
   const auto layout_root =
       std::filesystem::temp_directory_path() /
       ("vocotype-config-layout-test-" + std::to_string(getpid()));
@@ -279,6 +344,34 @@ protect:
           "runtime config resolves to the shared config");
   require(!migrate_config_layout().changed,
           "config layout migration is idempotent");
+
+  // The IBus candidate orientation (issue #77) shares ibus.json with hotkeys.
+  // Saving it must not disturb hotkeys, hotkey saves must not roll it back,
+  // and the extra framework-only key must never turn ibus.json into the
+  // runtime config through the legacy detection path.
+  vocotype::desktop::write_ibus_candidates_horizontal(true);
+  Json oriented_ibus = read_json_file(ibus_config_path(), false);
+  require(oriented_ibus["hotkeys"].value("transcribe", "") == "Alt_R" &&
+              oriented_ibus.value("candidates_horizontal", false),
+          "candidate orientation save preserves migrated IBus hotkeys");
+  require(read_ibus_candidates_horizontal(),
+          "candidate orientation round-trips through ibus.json");
+  vocotype::desktop::write_ibus_hotkeys(Json{{"transcribe", "F7"},
+                                             {"polish", "Shift+F7"},
+                                             {"edit", "Ctrl+F7"}});
+  oriented_ibus = read_json_file(ibus_config_path(), false);
+  require(oriented_ibus["hotkeys"].value("transcribe", "") == "F7" &&
+              oriented_ibus.value("candidates_horizontal", false),
+          "hotkey save preserves the IBus candidate orientation");
+  require(runtime_config_path() == shared_config_path(),
+          "framework-only ibus.json keys stay out of legacy config detection");
+  require(!migrate_config_layout().changed,
+          "orientation-aware ibus.json stays migration-idempotent");
+  vocotype::desktop::write_ibus_candidates_horizontal(false);
+  require(!read_ibus_candidates_horizontal() &&
+              read_json_file(ibus_config_path(), false)["hotkeys"]
+                  .value("transcribe", "") == "F7",
+          "disabling the orientation keeps hotkeys intact");
 
   {
     std::ofstream audio_override(audio_config_path());

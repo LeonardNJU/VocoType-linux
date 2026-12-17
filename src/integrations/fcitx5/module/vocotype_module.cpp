@@ -1,5 +1,6 @@
 #include "vocotype_module.h"
 #include "vocotype/common/preview_text.hpp"
+#include "vocotype/common/spacing.hpp"
 #include "recorder_shutdown.hpp"
 #include "timer_lifetime.hpp"
 
@@ -84,6 +85,16 @@ constexpr std::array<const char *, 8> POLISHING_ANIMATION_FRAMES = {
     "✨ 正在润色 ●     ", "✨ 正在润色  ●    ", "✨ 正在润色   ●   ",
     "✨ 正在润色    ●  ", "✨ 正在润色     ● ", "✨ 正在润色    ●  ",
     "✨ 正在润色   ●   ", "✨ 正在润色  ●    ",
+};
+
+constexpr std::array<const char *, 8> ULTRA_MINIMAL_RECORDING_FRAMES = {
+    "🎤 录音中.", "🎤 录音中..", "🎤 录音中...", "🎤 录音中.",
+    "🎤 录音中..", "🎤 录音中...", "🎤 录音中.", "🎤 录音中..",
+};
+
+constexpr std::array<const char *, 8> PROCESSING_ANIMATION_FRAMES = {
+    "处理中.", "处理中..", "处理中...", "处理中.",
+    "处理中..", "处理中...", "处理中.", "处理中..",
 };
 
 void editDebugLog(const std::string &message) {
@@ -472,7 +483,9 @@ void VoCoTypeModule::applyConfig() {
     block_when_composing_ = config_.blockWhenComposing.value();
     strip_trailing_period_on_commit_ =
         config_.stripTrailingPeriodOnCommit.value();
-    animate_panel_ = toLower(config_.panelStyle.value()) == "animated";
+    const std::string panel_style = toLower(config_.panelStyle.value());
+    animate_panel_ = panel_style == "animated";
+    ultra_minimal_panel_ = panel_style == "ultra_minimal";
 }
 
 bool VoCoTypeModule::hasActiveComposition(fcitx::InputContext *ic) const {
@@ -515,6 +528,10 @@ bool VoCoTypeModule::hotkeyIsUnsafe(const fcitx::Key &configured) {
       fcitx::KeyState::Ctrl, fcitx::KeyState::Alt, fcitx::KeyState::Super,
       fcitx::KeyState::Hyper, fcitx::KeyState::Meta});
   const auto sym = key.sym();
+  if (sym == FcitxKey_space &&
+      states == fcitx::KeyStates{fcitx::KeyState::Shift}) {
+    return false;
+  }
   if (!strong_modifier && sym >= FcitxKey_space && sym <= FcitxKey_asciitilde) {
     return true;
   }
@@ -859,6 +876,21 @@ void VoCoTypeModule::handleKeyEvent(fcitx::KeyEvent &event) {
             return;
         }
     }
+    // Space while polishing accepts the rough recognition as-is, waiting for
+    // it when the key arrives before the first recognition result. Space rather
+    // than Enter: a late press after the polished commit only adds a space
+    // instead of submitting a chat message.
+    if (!event.isRelease() && roughRecognitionAcceptable() &&
+        key.check(FcitxKey_space)) {
+        if (!active_polish_original_.empty()) {
+            commitRoughRecognition(ic, active_polish_original_);
+        } else {
+            accept_rough_requested_ = true;
+            showPanelMessage(ic, "⏳ 识别中，完成后直接上屏粗识别文本");
+        }
+        event.filterAndAccept();
+        return;
+    }
     if ((transcription_start_pending_ || !active_polish_task_id_.empty()) &&
         !event.isRelease()) {
         cancelActivePolishTask();
@@ -1201,6 +1233,7 @@ void VoCoTypeModule::startRecording(fcitx::InputContext *ic, bool long_mode,
     recording_long_mode_ = long_mode;
     recording_edit_mode_ = edit_mode;
     recording_edit_snapshot_ = edit_snapshot;
+    accept_rough_requested_ = false;
     active_ic_ = ic->watch();
     const uint64_t generation = ++recording_generation_;
     auto output_state = recorder_output_state_;
@@ -1251,7 +1284,9 @@ void VoCoTypeModule::startRecording(fcitx::InputContext *ic, bool long_mode,
     }
     if (edit_mode) {
     showVoiceEditStatusBar(ic, "🎤 语音编辑中...",
-                               "松开 Ctrl+F9 后识别编辑指令");
+                               "松开按键后识别编辑指令");
+    } else if (ultra_minimal_panel_) {
+    startPanelAnimation(ic, PanelAnimationKind::UltraMinimalRecording);
     } else if (animate_panel_) {
     startPanelAnimation(ic, long_mode ? PanelAnimationKind::RecordingLong
                       : PanelAnimationKind::Recording);
@@ -1303,6 +1338,7 @@ void VoCoTypeModule::stopRecording(bool transcribe) {
     const auto asr_prewarm = stopAsrPrewarm();
     if (transcribe && !edit_mode) {
         transcription_start_pending_ = true;
+        transcription_pending_long_mode_ = long_mode;
     } else if (!transcribe) {
         active_voice_session_id_ = 0;
     }
@@ -1323,6 +1359,8 @@ void VoCoTypeModule::stopRecording(bool transcribe) {
         if (edit_mode) {
       showVoiceEditStatusBar(ic, "✍️ 正在识别编辑指令...",
                 "指令：等待识别结果...");
+        } else if (ultra_minimal_panel_) {
+            startPanelAnimation(ic, PanelAnimationKind::Processing);
         } else {
             showPanelMessage(ic, "⏳ 识别中");
         }
@@ -1677,9 +1715,15 @@ void VoCoTypeModule::startPolishPolling(fcitx::InputContext *ic,
     active_polish_started_us_ = fcitx::now(CLOCK_MONOTONIC);
     polish_poll_in_flight_ = false;
     polish_poll_timer_.reset();
-    showPanelMessage(
-        ic, polish_enabled ? "⏳ 识别中"
-                           : "⏳ 识别中（按 Esc 或继续输入可取消）");
+    if (accept_rough_requested_) {
+        // Keep the "commit rough text when ready" notice on screen.
+    } else if (ultra_minimal_panel_) {
+        startPanelAnimation(ic, PanelAnimationKind::Processing);
+    } else {
+        showPanelMessage(
+            ic, polish_enabled ? "⏳ 识别中"
+                               : "⏳ 识别中（按 Esc 或继续输入可取消）");
+    }
     schedulePolishPoll(ic->watch());
 }
 
@@ -1714,6 +1758,7 @@ void VoCoTypeModule::schedulePolishPoll(
             if (watchdog_expired) {
                 const bool was_polish = active_polish_enabled_;
                 cancelActivePolishTask();
+                stopPanelAnimation();
                 if (ic_ptr && ic_ptr->hasFocus()) {
                     showTemporaryMessage(
                         ic_ptr, was_polish ? "❌ 润色任务超时，已取消"
@@ -1762,6 +1807,10 @@ void VoCoTypeModule::handlePolishPollResult(
     if (!result.success) {
         const std::string fallback =
             polish_enabled ? active_polish_original_ : std::string();
+        if (accept_rough_requested_ && !fallback.empty()) {
+            commitRoughRecognition(ic, fallback);
+            return;
+        }
         active_polish_task_id_.clear();
         active_polish_enabled_ = false;
         active_polish_session_id_ = 0;
@@ -1791,6 +1840,12 @@ void VoCoTypeModule::handlePolishPollResult(
         if (event.kind == "delta" && !event.preview.empty()) {
             active_polish_preview_ = event.preview;
         }
+    }
+
+    if (accept_rough_requested_ && polish_enabled &&
+        !active_polish_original_.empty()) {
+        commitRoughRecognition(ic, active_polish_original_);
+        return;
     }
 
     if (result.status == "final") {
@@ -1827,6 +1882,10 @@ void VoCoTypeModule::handlePolishPollResult(
                        ? (polish_enabled ? "润色已取消" : "识别已取消")
                        : (polish_enabled ? "润色失败" : "识别失败"))
                 : result.error;
+        if (accept_rough_requested_ && !fallback.empty()) {
+            commitRoughRecognition(ic, fallback);
+            return;
+        }
         active_polish_task_id_.clear();
         active_polish_enabled_ = false;
         active_polish_session_id_ = 0;
@@ -1840,7 +1899,7 @@ void VoCoTypeModule::handlePolishPollResult(
         return;
     }
 
-    if (polish_enabled) {
+    if (polish_enabled && !ultra_minimal_panel_ && !accept_rough_requested_) {
         showPolishProgress(ic, active_polish_preview_, active_polish_original_);
     }
     schedulePolishPoll(ic->watch());
@@ -1872,8 +1931,9 @@ void VoCoTypeModule::showPolishProgress(fcitx::InputContext *ic,
     auto candidates = std::make_unique<fcitx::CommonCandidateList>();
     candidates->setPageSize(2);
     fcitx::Text original;
-    original.append(original_text.empty() ? "粗识别文本：等待识别结果..."
-                                          : "粗识别文本：" + original_text);
+    original.append(original_text.empty()
+                        ? "粗识别文本：等待识别结果..."
+                        : "粗识别文本（空格采用）：" + original_text);
     candidates->append<fcitx::DisplayOnlyCandidateWord>(original);
     if (!preview.empty()) {
         fcitx::Text preview_text;
@@ -1900,6 +1960,8 @@ void VoCoTypeModule::cancelActivePolishTask() {
         }).detach();
     }
     transcription_start_pending_ = false;
+    transcription_pending_long_mode_ = false;
+    accept_rough_requested_ = false;
     active_polish_task_id_.clear();
     active_polish_enabled_ = false;
     active_polish_session_id_ = 0;
@@ -1909,6 +1971,23 @@ void VoCoTypeModule::cancelActivePolishTask() {
     active_polish_started_us_ = 0;
     active_voice_session_id_ = 0;
     active_ic_ = fcitx::TrackableObjectReference<fcitx::InputContext>();
+}
+
+bool VoCoTypeModule::roughRecognitionAcceptable() const {
+    // Includes the short PTT release grace window, before stopRecording runs.
+    if (is_recording_ && recording_long_mode_ && ptt_release_timer_) {
+        return true;
+    }
+    if (transcription_start_pending_) {
+        return transcription_pending_long_mode_;
+    }
+    return !active_polish_task_id_.empty() && active_polish_enabled_;
+}
+
+void VoCoTypeModule::commitRoughRecognition(fcitx::InputContext *ic,
+                                            std::string text) {
+    cancelActivePolishTask();
+    commitText(ic, text, strip_trailing_period_on_commit_);
 }
 
 void VoCoTypeModule::showPanelMessage(fcitx::InputContext *ic,
@@ -1973,6 +2052,10 @@ void VoCoTypeModule::showAnimationFrame(fcitx::InputContext *ic) {
         frames = &LONG_RECORDING_ANIMATION_FRAMES;
     } else if (panel_animation_kind_ == PanelAnimationKind::Polishing) {
         frames = &POLISHING_ANIMATION_FRAMES;
+    } else if (panel_animation_kind_ == PanelAnimationKind::UltraMinimalRecording) {
+        frames = &ULTRA_MINIMAL_RECORDING_FRAMES;
+    } else if (panel_animation_kind_ == PanelAnimationKind::Processing) {
+        frames = &PROCESSING_ANIMATION_FRAMES;
     }
     recording_status_text_ =
         (*frames)[recording_animation_frame_index_ % frames->size()];
@@ -2122,10 +2205,14 @@ void VoCoTypeModule::commitText(fcitx::InputContext *ic,
     }
   const std::string commit_text =
       strip_trailing_period ? stripTrailingCommitPeriod(text) : text;
+  const std::string formatted_text = config_.spaceBetweenCjkAndAscii.value()
+                                         ? vocotype::common::space_between_cjk_and_ascii(
+                                               commit_text)
+                                         : commit_text;
     const uint64_t now = fcitx::now(CLOCK_MONOTONIC);
     const std::string program = ic->program();
     const std::string frontend = ic->frontend() ? ic->frontend() : "";
-    if (last_committed_ic_ == ic && last_committed_text_ == commit_text &&
+    if (last_committed_ic_ == ic && last_committed_text_ == formatted_text &&
         last_committed_program_ == program &&
         last_committed_frontend_ == frontend && now >= last_commit_time_us_ &&
         now - last_commit_time_us_ < DUPLICATE_COMMIT_SUPPRESS_US) {
@@ -2133,12 +2220,12 @@ void VoCoTypeModule::commitText(fcitx::InputContext *ic,
     }
 
     clearOwnedUI(ic);
-    ic->commitString(commit_text);
+    ic->commitString(formatted_text);
 
     last_committed_ic_ = ic;
     last_committed_program_ = program;
     last_committed_frontend_ = frontend;
-    last_committed_text_ = commit_text;
+    last_committed_text_ = formatted_text;
     last_commit_time_us_ = now;
 }
 

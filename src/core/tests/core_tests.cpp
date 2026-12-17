@@ -21,6 +21,7 @@
 #include "vocotype/common/posix.hpp"
 #include "vocotype/core/config.hpp"
 #include "vocotype/core/dispatcher.hpp"
+#include "vocotype/core/offline_asr.hpp"
 #include "vocotype/core/server.hpp"
 #include "vocotype/core/text_normalizer.hpp"
 #include "vocotype/core/voice_edit.hpp"
@@ -391,6 +392,19 @@ void test_text_normalizer() {
     require(no_itn.normalize("二百五十六台") == "二百五十六台",
             "normalization master switch was ignored");
 
+    vocotype::core::NormalizationConfig spaced;
+    spaced.space_between_cjk_and_ascii = true;
+    TextNormalizer spaced_style(spaced);
+    require(spaced_style.normalize("使用Claude Code处理2026年数据") ==
+                "使用 Claude Code 处理 2026 年数据",
+            "CJK and ASCII spacing style was not applied");
+    require(spaced_style.normalize("𠮷A") == "𠮷 A",
+            "supplementary-plane Han spacing was not applied");
+
+    vocotype::core::OfflineAsrProcess final_formatter({}, spaced);
+    require(final_formatter.format_final_text("使用Claude") == "使用 Claude",
+            "post-polish final spacing was not applied");
+
     {
       std::ofstream output(terms);
       output << R"(terms:
@@ -535,7 +549,8 @@ void test_config_merge() {
         {{"native_enabled", true},
          {"intra_op_num_threads", 4},
          {"hotword", "VoCoType"}}},
-       {"normalization", {{"compact_times", false}}},
+       {"normalization",
+        {{"compact_times", false}, {"space_between_cjk_and_ascii", true}}},
        {"asr_streaming",
         {{"enabled", true},
          {"intra_op_num_threads", 3},
@@ -556,6 +571,8 @@ void test_config_merge() {
           "normalization style override was lost");
   require(config.normalization.compact_dates,
           "normalization default was not preserved");
+  require(config.normalization.space_between_cjk_and_ascii,
+          "CJK and ASCII spacing override was lost");
   require(config.streaming_asr.enabled,
           "streaming ASR enabled override was lost");
   require(config.streaming_asr.threads == 3,
@@ -753,6 +770,24 @@ void test_offline_asr(const std::filesystem::path &worker_path) {
             "async status/final events were not emitted");
     require(!std::filesystem::exists(async_audio),
             "async recording was not removed after completion");
+  }
+
+  // The model manager honors MODELSCOPE_CACHE. Core must resolve its
+  // punctuation snapshot from the same non-default location (issue #73).
+  {
+    const auto cache = root / "custom-modelscope-cache";
+    const auto punc = cache / "models" / config.offline_asr.punc_model;
+    std::filesystem::create_directories(punc);
+    ::setenv("MODELSCOPE_CACHE", cache.c_str(), 1);
+    AppConfig with_punc = config;
+    with_punc.offline_asr.use_punc = true;
+    {
+      CoreDispatcher dispatcher(with_punc);
+      const Json prepared = dispatcher.dispatch({{"type", "asr_prepare"}});
+      require(prepared.value("success", false),
+              "Core ignored the ModelScope cache for punctuation model");
+    }
+    ::unsetenv("MODELSCOPE_CACHE");
   }
 
   std::filesystem::remove_all(root);
