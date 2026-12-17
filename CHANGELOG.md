@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.10-beta.2] - 2026-12-16
+
+### Fixed
+
+- IBus transient warnings and errors now disappear after two seconds; old timers are cancelled when a new status appears (#97).
+- Match Flathub Fcitx5 stable addon branch and generate an installable experimental Flatpak bundle (#96).
+
 ## [5.0.10-beta.1] - 2026-12-07
 
 ### Fixed
