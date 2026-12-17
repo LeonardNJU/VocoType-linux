@@ -1,3 +1,4 @@
+#include "ibus_notice_timer.hpp"
 #include "vocotype/common/preview_text.hpp"
 #include "vocotype/desktop/config.hpp"
 #include "vocotype/desktop/hotkey.hpp"
@@ -83,6 +84,7 @@ struct EngineState {
   int polish_timeout_ms = 20000;
   bool enable_thinking = false;
   bool candidates_horizontal = false;
+  vocotype::desktop::IBusNoticeTimer notice_timer;
 };
 
 typedef struct _VocotypeEngine {
@@ -173,13 +175,21 @@ void start_asr_prewarm(EngineState &state) {
 }
 
 void show_aux(VocotypeEngine *engine, const std::string &text) {
+  engine->state->notice_timer.cancel();
   ibus_engine_update_auxiliary_text(IBUS_ENGINE(engine),
                                     ibus_text_new_from_string(text.c_str()),
                                     !text.empty());
 }
 
 void clear_voice_ui(VocotypeEngine *engine) {
+  engine->state->notice_timer.cancel();
   ibus_engine_hide_auxiliary_text(IBUS_ENGINE(engine));
+}
+
+// Only warnings and errors expire. A new status or preview cancels this timer.
+void show_notice(VocotypeEngine *engine, const std::string &text) {
+  show_aux(engine, text);
+  engine->state->notice_timer.start([engine] { clear_voice_ui(engine); });
 }
 
 void clear_rime_ui(VocotypeEngine *engine) {
@@ -384,7 +394,7 @@ void start_recording(VocotypeEngine *engine, VoiceMode mode,
   state.recorder_path = resolve_recorder();
   if (state.recorder_path.empty()) {
     state.recording.store(false);
-    show_aux(engine, "❌ 找不到原生录音器");
+    show_notice(engine, "❌ 找不到原生录音器");
     return;
   }
   start_asr_prewarm(state);
@@ -395,7 +405,7 @@ void start_recording(VocotypeEngine *engine, VoiceMode mode,
   if (state.edit_mode && !state.snapshot.valid) {
     (void)stop_asr_prewarm(state);
     state.recording.store(false);
-    show_aux(engine, "❌ 当前输入框不支持语音编辑");
+    show_notice(engine, "❌ 当前输入框不支持语音编辑");
     return;
   }
   const std::uint64_t generation = ++state.generation;
@@ -418,14 +428,14 @@ void start_recording(VocotypeEngine *engine, VoiceMode mode,
           } else if (type == "error" && !value.empty()) {
             post_engine(engine, [generation, value](VocotypeEngine *target) {
               if (target->state->generation.load() == generation)
-                show_aux(target, "❌ " + value);
+                show_notice(target, "❌ " + value);
             });
           }
         });
   } catch (const std::exception &error) {
     (void)stop_asr_prewarm(state);
     state.recording.store(false);
-    show_aux(engine, std::string("❌ 启动录音失败：") + error.what());
+    show_notice(engine, std::string("❌ 启动录音失败：") + error.what());
     return;
   }
   show_aux(engine, state.edit_mode ? "🎤 正在听编辑指令…"
@@ -554,8 +564,7 @@ void apply_edit_result(VocotypeEngine *engine, const Snapshot &snapshot,
                     ? poll["result"]
                     : poll;
   if (!result.value("success", false)) {
-    show_aux(engine, "❌ " + result.value("error",
-                                          poll.value("error", "语音编辑失败")));
+    show_notice(engine, "❌ " + result.value("error", poll.value("error", "语音编辑失败")));
     return;
   }
   const std::string mode = result.value("mode", "no_op");
@@ -567,7 +576,7 @@ void apply_edit_result(VocotypeEngine *engine, const Snapshot &snapshot,
     if (!current.valid || current.text != snapshot.text ||
         current.cursor != snapshot.cursor ||
         current.anchor != snapshot.anchor) {
-      show_aux(engine, "❌ 输入框内容已变化，请重试");
+      show_notice(engine, "❌ 输入框内容已变化，请重试");
       return;
     }
     const std::string replacement = result.value("new_text", "");
@@ -617,7 +626,10 @@ void stop_recording(VocotypeEngine *engine) {
   const Snapshot snapshot = state.snapshot;
   const auto asr_lease = stop_asr_prewarm(state);
   const std::uint64_t generation = state.generation.load();
-  show_aux(engine, too_short ? "⚠️ 录音过短" : "⏳ 正在识别…");
+  if (too_short)
+    show_notice(engine, "⚠️ 录音过短");
+  else
+    show_aux(engine, "⏳ 正在识别…");
   g_object_ref(engine);
   std::thread([engine, generation, too_short, long_mode, edit_mode, snapshot,
                asr_lease] {
@@ -723,10 +735,8 @@ void stop_recording(VocotypeEngine *engine) {
     post_idle([engine, generation, too_short, error] {
       if (engine->state->generation.load() == generation) {
         engine->state->busy.store(false);
-        if (too_short)
-          show_aux(engine, "⚠️ 录音过短");
-        else if (!error.empty())
-          show_aux(engine, "❌ " + error);
+        if (!too_short && !error.empty())
+          show_notice(engine, "❌ " + error);
       }
       g_object_unref(engine);
     });
@@ -866,6 +876,7 @@ void engine_reset(IBusEngine *base) {
 void engine_finalize(GObject *object) {
   auto *engine = reinterpret_cast<VocotypeEngine *>(object);
   if (engine->state) {
+    engine->state->notice_timer.cancel();
     cancel_recording(engine);
     delete engine->state;
     engine->state = nullptr;

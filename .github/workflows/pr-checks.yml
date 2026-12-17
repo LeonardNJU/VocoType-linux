@@ -43,8 +43,8 @@ jobs:
         run: |
           cmake -S src/desktop -B build/rime -DCMAKE_BUILD_TYPE=Release \
             -DVOCOTYPE_BUILD_IBUS=ON -DVOCOTYPE_BUILD_RIME=ON -DBUILD_TESTING=ON
-          cmake --build build/rime --target vocotype-ibus-engine vocotype-rime-deploy-tests -j2
-          ctest --test-dir build/rime -R vocotype-rime-deploy-tests --output-on-failure --no-tests=error
+          cmake --build build/rime --target vocotype-ibus-engine vocotype-rime-deploy-tests vocotype-ibus-notice-tests -j2
+          ctest --test-dir build/rime -R "vocotype-(rime-deploy|ibus-notice)-tests" --output-on-failure --no-tests=error
           temp=$(mktemp -d)
           trap 'rm -rf "$temp"' EXIT
           HOME="$temp" XDG_CONFIG_HOME="$temp/.config" build/rime/vocotype-ibus-engine --deploy-rime
