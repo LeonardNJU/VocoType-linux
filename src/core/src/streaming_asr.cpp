@@ -71,6 +71,10 @@ bool StreamingAsrProcess::enabled() const noexcept { return config_.enabled; }
 
 bool StreamingAsrProcess::ready() noexcept { return worker_.ready(); }
 
+void StreamingAsrProcess::reap_exited_worker() noexcept {
+  (void)worker_.reap_if_exited();
+}
+
 Json StreamingAsrProcess::initialize() { return ensure_worker(); }
 
 std::filesystem::path StreamingAsrProcess::resolve_worker_path() const {

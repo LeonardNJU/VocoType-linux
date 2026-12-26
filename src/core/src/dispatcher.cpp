@@ -73,6 +73,11 @@ CoreDispatcher::CoreDispatcher(AppConfig config)
   }
 }
 
+void CoreDispatcher::reap_exited_workers() const noexcept {
+  offline_asr_.reap_exited_worker();
+  streaming_asr_.reap_exited_worker();
+}
+
 Json CoreDispatcher::dispatch(const Json &request) const {
   if (!request.is_object()) {
     return {{"success", false}, {"error", "request_must_be_object"}};

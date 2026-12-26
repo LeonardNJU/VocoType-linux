@@ -17,6 +17,7 @@ public:
 
   [[nodiscard]] bool enabled() const noexcept;
   [[nodiscard]] bool ready() noexcept;
+  void reap_exited_worker() noexcept;
   [[nodiscard]] Json initialize();
   [[nodiscard]] Json start_session();
   [[nodiscard]] Json feed(const Json &request);

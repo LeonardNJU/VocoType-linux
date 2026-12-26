@@ -23,6 +23,7 @@ public:
                            int startup_timeout_ms);
   [[nodiscard]] Json request(const Json &payload, int timeout_ms);
   [[nodiscard]] bool ready() noexcept;
+  bool reap_if_exited() noexcept;
   void stop() noexcept;
 
 private:

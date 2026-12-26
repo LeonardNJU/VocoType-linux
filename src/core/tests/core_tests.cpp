@@ -1,12 +1,14 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -1342,6 +1344,143 @@ void test_socket_server() {
           "server socket was not removed");
 }
 
+pid_t read_pid_file(const std::filesystem::path &path) {
+  std::ifstream input(path);
+  long value = -1;
+  input >> value;
+  return static_cast<pid_t>(value);
+}
+
+bool process_reaped(pid_t pid) {
+  return ::kill(pid, 0) != 0 && errno == ESRCH;
+}
+
+void test_idle_workers_reaped_without_requests(
+    const std::filesystem::path &streaming_worker_path,
+    const std::filesystem::path &offline_worker_path) {
+  const std::filesystem::path root =
+      std::filesystem::temp_directory_path() /
+      ("vocotype-idle-reap-test-" + std::to_string(::getpid()));
+  const std::filesystem::path streaming_model = root / "streaming-model";
+  const std::filesystem::path offline_model = root / "offline-model";
+  const std::filesystem::path streaming_pid_file = root / "streaming.pid";
+  const std::filesystem::path offline_pid_file = root / "offline.pid";
+  const std::filesystem::path audio_path = root / "sample.wav";
+  std::filesystem::create_directories(streaming_model);
+  std::filesystem::create_directories(offline_model);
+  {
+    std::ofstream audio(audio_path);
+    audio << "RIFF";
+  }
+
+  struct CleanupGuard {
+    std::filesystem::path dir;
+    ~CleanupGuard() {
+      ::unsetenv("VOCOTYPE_FAKE_STREAMING_PID_FILE");
+      ::unsetenv("VOCOTYPE_FAKE_OFFLINE_PID_FILE");
+      std::error_code ec;
+      std::filesystem::remove_all(dir, ec);
+    }
+  } cleanup_guard{root};
+  ::setenv("VOCOTYPE_FAKE_STREAMING_PID_FILE",
+           streaming_pid_file.c_str(), 1);
+  ::setenv("VOCOTYPE_FAKE_OFFLINE_PID_FILE", offline_pid_file.c_str(), 1);
+
+  AppConfig config = vocotype::core::parse_config(Json::object());
+  config.server.socket_path = (root / "core.sock").string();
+  config.offline_asr.enabled = true;
+  config.offline_asr.worker_path = offline_worker_path.string();
+  config.offline_asr.model_dir = offline_model.string();
+  config.offline_asr.use_vad = false;
+  config.offline_asr.use_punc = false;
+  config.offline_asr.idle_timeout_ms = 150;
+  config.offline_asr.startup_timeout_ms = 2000;
+  config.offline_asr.request_timeout_ms = 1000;
+  config.streaming_asr.enabled = true;
+  config.streaming_asr.worker_path = streaming_worker_path.string();
+  config.streaming_asr.model_dir = streaming_model.string();
+  config.streaming_asr.idle_timeout_ms = 150;
+  config.streaming_asr.startup_timeout_ms = 2000;
+  config.streaming_asr.request_timeout_ms = 1000;
+
+  CoreDispatcher dispatcher(config);
+  const pid_t streaming_pid = read_pid_file(streaming_pid_file);
+  const pid_t offline_pid = read_pid_file(offline_pid_file);
+  require(streaming_pid > 0 && offline_pid > 0,
+          "idle reap test did not record worker PIDs");
+
+  UnixJsonServer server(config.server, dispatcher);
+  std::exception_ptr server_error;
+  std::thread thread([&] {
+    try {
+      server.run();
+    } catch (...) {
+      server_error = std::current_exception();
+    }
+  });
+  struct ServerGuard {
+    UnixJsonServer &srv;
+    std::thread &worker_thread;
+    ~ServerGuard() {
+      srv.stop();
+      if (worker_thread.joinable()) {
+        worker_thread.join();
+      }
+    }
+  } server_guard{server, thread};
+
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    if (std::filesystem::exists(config.server.socket_path)) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  require(std::filesystem::exists(config.server.socket_path),
+          "idle reap test socket was not created");
+
+  bool both_reaped = false;
+  for (int attempt = 0; attempt < 150; ++attempt) {
+    if (process_reaped(streaming_pid) && process_reaped(offline_pid)) {
+      both_reaped = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  require(both_reaped,
+          "idle-exited workers remained zombies while server was idle");
+
+  const Json capabilities = Json::parse(request_socket(
+      config.server.socket_path, R"({"type":"capabilities"})"));
+  require(!capabilities["features"].value("final_asr_ready", true) &&
+              !capabilities["features"].value("streaming_asr_ready", true),
+          "reaped workers were still reported ready");
+
+  const Json preview = Json::parse(request_socket(
+      config.server.socket_path, R"({"type":"asr_preview_start"})"));
+  require(preview.value("success", false),
+          "streaming worker did not respawn after idle reap");
+  const pid_t respawned_streaming_pid = read_pid_file(streaming_pid_file);
+  require(respawned_streaming_pid > 0 &&
+              respawned_streaming_pid != streaming_pid,
+          "streaming worker PID did not change on respawn");
+
+  const Json transcribed = Json::parse(request_socket(
+      config.server.socket_path,
+      Json({{"type", "transcribe"}, {"audio_path", audio_path.string()}})
+          .dump()));
+  require(transcribed.value("success", false),
+          "offline worker did not respawn after idle reap");
+  const pid_t respawned_offline_pid = read_pid_file(offline_pid_file);
+  require(respawned_offline_pid > 0 && respawned_offline_pid != offline_pid,
+          "offline worker PID did not change on respawn");
+
+  server.stop();
+  thread.join();
+  if (server_error) {
+    std::rethrow_exception(server_error);
+  }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1368,6 +1507,7 @@ int main(int argc, char **argv) {
     test_streaming_asr(argv[1]);
     test_socket_streaming(argv[1]);
     test_socket_server();
+    test_idle_workers_reaped_without_requests(argv[1], argv[2]);
     std::cout << "vocotype-core tests passed\n";
     return 0;
   } catch (const std::exception &error) {

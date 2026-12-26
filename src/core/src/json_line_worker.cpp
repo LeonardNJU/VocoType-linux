@@ -64,6 +64,14 @@ bool JsonLineWorker::ready() noexcept {
   return ready_ && alive_locked();
 }
 
+bool JsonLineWorker::reap_if_exited() noexcept {
+  std::unique_lock lock(mutex_, std::try_to_lock);
+  if (!lock.owns_lock() || pid_ <= 0) {
+    return false;
+  }
+  return !alive_locked();
+}
+
 Json JsonLineWorker::start(const std::filesystem::path &executable,
                            const std::vector<std::string> &arguments,
                            int startup_timeout_ms) {
