@@ -116,6 +116,7 @@ void UnixJsonServer::run() {
 
   running_.store(true);
   while (running_.load()) {
+    dispatcher_.reap_exited_workers();
     pollfd descriptor{listener.get(), POLLIN, 0};
     const int poll_result = ::poll(&descriptor, 1, 100);
     if (poll_result < 0) {

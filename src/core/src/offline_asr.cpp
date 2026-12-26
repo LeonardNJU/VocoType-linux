@@ -70,6 +70,10 @@ bool OfflineAsrProcess::enabled() const noexcept { return config_.enabled; }
 
 bool OfflineAsrProcess::ready() noexcept { return worker_.ready(); }
 
+void OfflineAsrProcess::reap_exited_worker() noexcept {
+  (void)worker_.reap_if_exited();
+}
+
 Json OfflineAsrProcess::initialize() { return prepare(); }
 
 Json OfflineAsrProcess::prepare(const Json &request) {

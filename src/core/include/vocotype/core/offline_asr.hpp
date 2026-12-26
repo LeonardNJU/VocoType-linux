@@ -20,6 +20,7 @@ public:
 
   [[nodiscard]] bool enabled() const noexcept;
   [[nodiscard]] bool ready() noexcept;
+  void reap_exited_worker() noexcept;
   [[nodiscard]] Json initialize();
   [[nodiscard]] Json prepare(const Json &request = Json::object());
   [[nodiscard]] Json transcribe(const Json &request);

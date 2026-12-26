@@ -14,6 +14,7 @@ class CoreDispatcher {
 public:
   explicit CoreDispatcher(AppConfig config);
   [[nodiscard]] Json dispatch(const Json &request) const;
+  void reap_exited_workers() const noexcept;
 
 private:
   AppConfig config_;
